@@ -1,0 +1,57 @@
+name: Deploy static site to AWS (S3 + CloudFront)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}   # 수동 실행도 허용
+
+# OIDC로 AWS 역할을 맡기 위한 권한 (키를 저장소에 두지 않음)
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ----- 빌드가 필요한 경우(React/Vite 등)만 아래 두 단계의 주석을 해제 -----
+      # - name: Setup Node
+      #   uses: actions/setup-node@v4
+      #   with:
+      #     node-version: "20"
+      #     cache: "npm"
+      # - name: Install & build
+      #   run: |
+      #     npm ci
+      #     npm run build
+      # 빌드 산출물 폴더명에 맞춰 아래 PUBLISH_DIR 값을 바꾸세요(예: dist, build).
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/${{ vars.AWS_DEPLOY_ROLE }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Upload to S3
+        env:
+          PUBLISH_DIR: "."   # 순수 HTML이면 "." / 빌드 결과물이면 dist 또는 build
+        run: |
+          aws s3 sync "$PUBLISH_DIR" "s3://${{ vars.S3_BUCKET }}" \
+            --delete \
+            --exclude ".git/*" \
+            --exclude ".github/*" \
+            --exclude "aws/*" \
+            --exclude "*.md"
+
+      - name: Invalidate CloudFront cache
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" \
+            --paths "/*"
